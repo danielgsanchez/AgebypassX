@@ -668,8 +668,8 @@ test('shows the media card on an empty media tab', () => {
     assert.equal(dom.primaryColumn.children[0], panels[0], 'expected the card above the empty state');
     assert.ok(page.logs.some(entry =>
         entry[0] === 'info' &&
-        entry[1] === '[AgebypassX] Media tab empty; photos available via search: ' +
-            'https://x.com/search?q=from%3Aexample_user%20filter%3Amedia&f=image'
+        entry[1] === '[AgebypassX] Media tab empty; photos available via search (newest first): ' +
+            'https://x.com/search?q=from%3Aexample_user%20filter%3Amedia&f=live'
     ));
 });
 
@@ -741,7 +741,7 @@ test('rebuilds the card for another profile', () => {
     assert.equal(panels.length, 1);
     assert.equal(
         panels[0].children[2].children[0].href,
-        'https://x.com/search?q=from%3Aother_user%20filter%3Amedia&f=image'
+        'https://x.com/search?q=from%3Aother_user%20filter%3Amedia&f=live'
     );
 });
 

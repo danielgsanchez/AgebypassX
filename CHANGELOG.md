@@ -2,6 +2,12 @@
 
 All notable changes to this fork are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.4.2] - 2026-12-13
+
+### Changed
+
+- The empty-media card now opens the search in the Latest tab (`f=live`) instead of the ranked photo grid (`f=image`). Results keep the `filter:media` restriction but are ordered newest first. The button and card text now say so.
+
 ## [3.4.1] - 2026-12-13
 
 ### Changed

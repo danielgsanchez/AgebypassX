@@ -93,7 +93,7 @@ The media grid (`/user/media`) uses a different endpoint from the profile timeli
 
 When the grid is empty, X renders its own empty state on the tab, and the script adds a panel next to it:
 
-* **See all photos** — opens `https://x.com/search?q=from:<user> filter:media&f=image`.
+* **See all photos, newest first** — opens `https://x.com/search?q=from:<user> filter:media&f=live`, the chronological Latest tab instead of the ranked grid.
 * **Open the timeline** — opens the profile.
 
 The search endpoint is not filtered the same way as the grid, so it usually reaches the photos the grid hides. The script watches the route and that empty state, so the panel also appears when you reach the tab from the profile, and it is removed when you leave the tab or when the photos arrive. Its text is English.

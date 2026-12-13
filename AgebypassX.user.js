@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AgebypassX
 // @namespace    https://github.com/Saganaki22/AgebypassX
-// @version      3.4.1
+// @version      3.4.2
 // @description  Age bypass and sensitive-media unlock for X.com
 // @author       Saganaki22
 // @license      MIT
@@ -24,7 +24,7 @@
     // Configuration
     // -----------------------------------------------------------------------
     const DEBUG = false;
-    const VERSION = '3.4.1';
+    const VERSION = '3.4.2';
 
     const log = (...args) => DEBUG && console.log('[AgebypassX]', ...args);
     const warn = (...args) => DEBUG && console.warn('[AgebypassX]', ...args);
@@ -897,7 +897,7 @@
     function searchMediaUrl(screenName) {
         const origin = (win.location && win.location.origin) || 'https://x.com';
         return origin + '/search?q=' +
-            encodeURIComponent('from:' + screenName + ' filter:media') + '&f=image';
+            encodeURIComponent('from:' + screenName + ' filter:media') + '&f=live';
     }
 
     function buildFallbackPanel(screenName) {
@@ -914,7 +914,7 @@
 
         const body = doc.createElement('div');
         body.style.cssText = 'opacity:.8;margin-bottom:12px;';
-        body.textContent = 'The photos are in the timeline. You can see them all with a profile search.';
+        body.textContent = 'The photos are in the timeline. You can see them all, newest first, with a profile search.';
         panel.appendChild(body);
 
         const actions = doc.createElement('div');
@@ -922,7 +922,7 @@
 
         const primary = doc.createElement('a');
         primary.href = searchMediaUrl(screenName);
-        primary.textContent = 'See all photos';
+        primary.textContent = 'See all photos, newest first';
         primary.style.cssText = 'padding:8px 16px;border-radius:999px;background:#1d9bf0;color:#fff;' +
             'font-weight:700;text-decoration:none;';
         actions.appendChild(primary);
@@ -979,7 +979,7 @@
 
             if (loggedUser !== user) {
                 loggedUser = user;
-                console.info('[AgebypassX] Media tab empty; photos available via search: ' +
+                console.info('[AgebypassX] Media tab empty; photos available via search (newest first): ' +
                     searchMediaUrl(user));
             }
         } catch (e) {
