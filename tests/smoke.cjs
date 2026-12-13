@@ -112,6 +112,10 @@ function load() {
     return page;
 }
 
+function tick(page, times = 1) {
+    for (let i = 0; i < times; i++) page.intervals.forEach(check => check());
+}
+
 function photo(extra = {}) {
     return {
         type: 'photo',
@@ -188,17 +192,31 @@ function createNode(tagName) {
     return node;
 }
 
-function attachFakeDom(page) {
+function attachFakeDom(page, options = {}) {
     const root = createNode('#document');
     root.__root = true;
 
-    let primaryColumn = createNode('div');
-    primaryColumn.attrs['data-testid'] = 'primaryColumn';
-    root.appendChild(primaryColumn);
+    const main = createNode('main');
+    root.appendChild(main);
+
+    const usePrimaryColumn = options.primaryColumn !== false;
+
+    let primaryColumn = null;
+    let container = main;
+
+    if (usePrimaryColumn) {
+        primaryColumn = createNode('div');
+        primaryColumn.attrs['data-testid'] = 'primaryColumn';
+        main.appendChild(primaryColumn);
+        container = primaryColumn;
+    }
 
     let emptyState = createNode('div');
     emptyState.attrs['data-testid'] = 'emptyState';
-    primaryColumn.appendChild(emptyState);
+    container.appendChild(emptyState);
+
+    let mediaTile = null;
+    let loading = null;
 
     function collect(node, selector, found) {
         if (selector === '[data-agebypassx="media-fallback"]' &&
@@ -217,7 +235,16 @@ function attachFakeDom(page) {
                 return emptyState && emptyState.isConnected ? emptyState : null;
             }
             if (selector === '[data-testid="primaryColumn"]') {
-                return primaryColumn.isConnected ? primaryColumn : null;
+                return primaryColumn && primaryColumn.isConnected ? primaryColumn : null;
+            }
+            if (selector === 'main') {
+                return main.isConnected ? main : null;
+            }
+            if (selector.includes('pbs.twimg.com/media/')) {
+                return mediaTile && mediaTile.isConnected ? mediaTile : null;
+            }
+            if (selector === '[role="progressbar"]') {
+                return loading && loading.isConnected ? loading : null;
             }
 
             const found = [];
@@ -233,15 +260,47 @@ function attachFakeDom(page) {
 
     return {
         root,
+        main,
         get primaryColumn() {
             return primaryColumn;
+        },
+        get container() {
+            return container;
+        },
+        setMediaTile(present) {
+            if (present) {
+                if (!mediaTile || !mediaTile.isConnected) {
+                    mediaTile = createNode('a');
+                    mediaTile.attrs.href = '/example_user/status/1/photo/1';
+                    container.appendChild(mediaTile);
+                }
+                return;
+            }
+
+            if (mediaTile && mediaTile.parentNode) {
+                mediaTile.parentNode.removeChild(mediaTile);
+            }
+        },
+        setLoading(present) {
+            if (present) {
+                if (!loading || !loading.isConnected) {
+                    loading = createNode('div');
+                    loading.attrs.role = 'progressbar';
+                    container.appendChild(loading);
+                }
+                return;
+            }
+
+            if (loading && loading.parentNode) {
+                loading.parentNode.removeChild(loading);
+            }
         },
         setEmptyState(present) {
             if (present) {
                 if (!emptyState || !emptyState.isConnected) {
                     emptyState = createNode('div');
                     emptyState.attrs['data-testid'] = 'emptyState';
-                    primaryColumn.appendChild(emptyState);
+                    container.appendChild(emptyState);
                 }
                 return;
             }
@@ -252,11 +311,13 @@ function attachFakeDom(page) {
         },
         // Simulates React replacing the whole column after a re-render.
         rerenderColumn(withEmptyState) {
+            if (!primaryColumn) return null;
             if (primaryColumn.parentNode) primaryColumn.parentNode.removeChild(primaryColumn);
 
             primaryColumn = createNode('div');
             primaryColumn.attrs['data-testid'] = 'primaryColumn';
-            root.appendChild(primaryColumn);
+            main.appendChild(primaryColumn);
+            container = primaryColumn;
 
             emptyState = null;
             if (withEmptyState) this.setEmptyState(true);
@@ -660,12 +721,12 @@ test('shows the media card on an empty media tab', () => {
     const dom = attachFakeDom(page);
     page.location = { pathname: '/example_user/media', origin: 'https://x.com' };
 
-    page.intervals.forEach(check => check());
+    tick(page, 3);
 
     const panels = dom.panels();
     assert.equal(panels.length, 1);
     assert.equal(panels[0].parentNode, dom.primaryColumn);
-    assert.equal(dom.primaryColumn.children[0], panels[0], 'expected the card above the empty state');
+    assert.equal(dom.primaryColumn.children[0], panels[0], 'expected the card at the top of the column');
     assert.ok(page.logs.some(entry =>
         entry[0] === 'info' &&
         entry[1] === '[AgebypassX] Media tab empty; photos available via search (newest first): ' +
@@ -673,16 +734,30 @@ test('shows the media card on an empty media tab', () => {
     ));
 });
 
-test('does not show the card when the grid has content', () => {
+test('does not show the card when the grid already has photos', () => {
     const page = load();
     const dom = attachFakeDom(page);
-    dom.setEmptyState(false);
+    dom.setMediaTile(true);
     page.location = { pathname: '/example_user/media', origin: 'https://x.com' };
 
-    page.intervals.forEach(check => check());
+    tick(page, 5);
 
     assert.equal(dom.panels().length, 0);
     assert.ok(!page.logs.some(entry => String(entry[1]).includes('Media tab empty')));
+});
+
+test('waits while the media tab is loading', () => {
+    const page = load();
+    const dom = attachFakeDom(page);
+    dom.setLoading(true);
+    page.location = { pathname: '/example_user/media', origin: 'https://x.com' };
+
+    tick(page, 5);
+    assert.equal(dom.panels().length, 0);
+
+    dom.setLoading(false);
+    tick(page, 3);
+    assert.equal(dom.panels().length, 1);
 });
 
 test('keeps a single card across repeated checks', () => {
@@ -690,7 +765,7 @@ test('keeps a single card across repeated checks', () => {
     const dom = attachFakeDom(page);
     page.location = { pathname: '/example_user/media', origin: 'https://x.com' };
 
-    for (let i = 0; i < 5; i++) page.intervals.forEach(check => check());
+    tick(page, 5);
 
     assert.equal(dom.panels().length, 1);
 
@@ -703,11 +778,11 @@ test('removes the card when the photos arrive', () => {
     const dom = attachFakeDom(page);
     page.location = { pathname: '/example_user/media', origin: 'https://x.com' };
 
-    page.intervals.forEach(check => check());
+    tick(page, 3);
     assert.equal(dom.panels().length, 1);
 
-    dom.setEmptyState(false);
-    page.intervals.forEach(check => check());
+    dom.setMediaTile(true);
+    tick(page, 1);
 
     assert.equal(dom.panels().length, 0);
 });
@@ -717,11 +792,11 @@ test('removes the card when leaving the media tab', () => {
     const dom = attachFakeDom(page);
     page.location = { pathname: '/example_user/media', origin: 'https://x.com' };
 
-    page.intervals.forEach(check => check());
+    tick(page, 3);
     assert.equal(dom.panels().length, 1);
 
     page.location.pathname = '/example_user';
-    page.intervals.forEach(check => check());
+    tick(page, 1);
 
     assert.equal(dom.panels().length, 0);
 });
@@ -731,11 +806,11 @@ test('rebuilds the card for another profile', () => {
     const dom = attachFakeDom(page);
     page.location = { pathname: '/example_user/media', origin: 'https://x.com' };
 
-    page.intervals.forEach(check => check());
+    tick(page, 3);
     assert.equal(dom.panels().length, 1);
 
     page.location.pathname = '/other_user/media';
-    page.intervals.forEach(check => check());
+    tick(page, 3);
 
     const panels = dom.panels();
     assert.equal(panels.length, 1);
@@ -745,22 +820,56 @@ test('rebuilds the card for another profile', () => {
     );
 });
 
-test('re-inserts the card after React re-renders the empty state', () => {
+test('re-inserts the card after React re-renders the column', () => {
     const page = load();
     const dom = attachFakeDom(page);
     page.location = { pathname: '/example_user/media', origin: 'https://x.com' };
 
-    page.intervals.forEach(check => check());
+    tick(page, 3);
     assert.equal(dom.panels().length, 1);
 
     const column = dom.rerenderColumn(true);
-    page.intervals.forEach(check => check());
+    tick(page, 3);
 
     const panels = dom.panels();
     assert.equal(panels.length, 1);
     assert.equal(panels[0].parentNode, column);
-    assert.equal(column.children[0], panels[0], 'expected the card above the new empty state');
+    assert.equal(column.children[0], panels[0], 'expected the card at the top of the new column');
 
     const lines = page.logs.filter(entry => String(entry[1]).includes('Media tab empty'));
     assert.equal(lines.length, 1, 're-inserting must not log again');
+});
+
+test('shows the card on the new client without primaryColumn', () => {
+    const page = load();
+    const dom = attachFakeDom(page, { primaryColumn: false });
+    page.location = { pathname: '/example_user/media', origin: 'https://x.com' };
+
+    tick(page, 3);
+
+    const panels = dom.panels();
+    assert.equal(panels.length, 1);
+    assert.equal(panels[0].parentNode, dom.main);
+    assert.equal(dom.main.children[0], panels[0], 'expected the card at the top of <main>');
+});
+
+test('dismisses the card until the route changes', () => {
+    const page = load();
+    const dom = attachFakeDom(page);
+    page.location = { pathname: '/example_user/media', origin: 'https://x.com' };
+
+    tick(page, 3);
+    const panel = dom.panels()[0];
+    const close = panel.children[0].children[1];
+
+    close.onclick({ preventDefault() {}, stopPropagation() {} });
+    tick(page, 3);
+    assert.equal(dom.panels().length, 0, 'expected the card to stay dismissed');
+
+    page.location.pathname = '/example_user';
+    tick(page, 1);
+
+    page.location.pathname = '/example_user/media';
+    tick(page, 3);
+    assert.equal(dom.panels().length, 1, 'expected the card back on the next visit');
 });

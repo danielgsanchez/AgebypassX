@@ -2,6 +2,18 @@
 
 All notable changes to this fork are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.4.3] - 2026-12-13
+
+### Fixed
+
+- The media card disappeared on the new X client, which no longer exposes `[data-testid="emptyState"]` or `[data-testid="primaryColumn"]` and uses `/user/media?filter=photo`.
+- Emptiness is now detected from the media items themselves (`…/photo/`, `…/video/` links and `pbs.twimg.com/media/` images), not from the empty-state markup. The check waits for three ticks and is paused while a loading spinner is present, so a slow grid does not flash the card.
+- The card is anchored to the top of the content column: `[data-testid="primaryColumn"]` in the old client, `<main>` in the new one, and `document.body` as a last resort. It is dismissible and reappears on the next visit.
+
+### Tests
+
+- The media suite now covers the new-client `<main>` anchor, media-tile detection, the loading pause, dismissal and the re-rendered column. The suite is now 28 tests.
+
 ## [3.4.2] - 2026-12-13
 
 ### Changed

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AgebypassX
 // @namespace    https://github.com/Saganaki22/AgebypassX
-// @version      3.4.2
+// @version      3.4.3
 // @description  Age bypass and sensitive-media unlock for X.com
 // @author       Saganaki22
 // @license      MIT
@@ -24,7 +24,7 @@
     // Configuration
     // -----------------------------------------------------------------------
     const DEBUG = false;
-    const VERSION = '3.4.2';
+    const VERSION = '3.4.3';
 
     const log = (...args) => DEBUG && console.log('[AgebypassX]', ...args);
     const warn = (...args) => DEBUG && console.warn('[AgebypassX]', ...args);
@@ -96,6 +96,16 @@
     const MEDIA_PATH_RE = /^\/([A-Za-z0-9_]+)\/media\/?$/;
     const MEDIA_PANEL_VALUE = 'media-fallback';
     const MEDIA_PANEL_SELECTOR = '[data-agebypassx="' + MEDIA_PANEL_VALUE + '"]';
+
+    // Content signals, not layout: these URLs exist whether the client renders
+    // a grid, a list or something else. Used to tell an empty tab from a full
+    // one without depending on emptyState/primaryColumn.
+    const MEDIA_TILE_SELECTOR =
+        'a[href*="/status/"][href*="/photo/"], ' +
+        'a[href*="/status/"][href*="/video/"], ' +
+        'img[src*="pbs.twimg.com/media/"], img[srcset*="pbs.twimg.com/media/"]';
+    const EMPTY_MEDIA_TICKS = 3;
+
     const WATCH_INTERVAL = 500;
     const STATE_CHECK_TICKS = 60;
 
@@ -108,6 +118,9 @@
     let panelUser = null;
     let panelNode = null;
     let loggedUser = null;
+    let dismissedUser = null;
+    let emptyUser = null;
+    let emptyTicks = 0;
     let stateChecksLeft = STATE_CHECK_TICKS;
 
     // -----------------------------------------------------------------------
@@ -900,21 +913,74 @@
             encodeURIComponent('from:' + screenName + ' filter:media') + '&f=live';
     }
 
+    // Old client exposes the profile column as primaryColumn; the newer one
+    // renders it directly in <main>. Neither is required beyond this point.
+    function contentRoot() {
+        try {
+            const column = doc.querySelector('[data-testid="primaryColumn"]') ||
+                doc.querySelector('main');
+            if (column) return column;
+
+            // Last resort, but only once the app has mounted: at
+            // document-start body is empty and inserting there would be lost.
+            return (doc.body && doc.body.children && doc.body.children.length) ? doc.body : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function scopeQuery(root, selector) {
+        try {
+            const scope = root && typeof root.querySelector === 'function' ? root : doc;
+            return scope.querySelector(selector);
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function hasMediaTiles(root) {
+        return !!scopeQuery(root, MEDIA_TILE_SELECTOR);
+    }
+
+    function isMediaLoading(root) {
+        return !!scopeQuery(root, '[role="progressbar"]');
+    }
+
     function buildFallbackPanel(screenName) {
         const panel = doc.createElement('div');
         panel.setAttribute('data-agebypassx', MEDIA_PANEL_VALUE);
-        panel.style.cssText = 'margin:12px 16px;padding:16px;border:1px solid rgba(127,127,127,.35);' +
-            'border-radius:16px;background:rgba(127,127,127,.08);font:15px/1.4 ' +
+        panel.style.cssText = 'position:relative;margin:12px 16px;padding:16px;' +
+            'border:1px solid rgba(127,127,127,.35);border-radius:16px;' +
+            'background:rgba(127,127,127,.08);font:15px/1.4 ' +
             '-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:inherit;';
 
+        const heading = doc.createElement('div');
+        heading.style.cssText = 'display:flex;align-items:flex-start;gap:8px;';
+
         const title = doc.createElement('div');
-        title.style.cssText = 'font-weight:700;margin-bottom:4px;';
-        title.textContent = 'X does not send these photos to the media tab';
-        panel.appendChild(title);
+        title.style.cssText = 'font-weight:700;margin-bottom:4px;flex:1;';
+        title.textContent = "See this profile's photos in date order";
+        heading.appendChild(title);
+
+        const close = doc.createElement('button');
+        close.type = 'button';
+        close.textContent = '\u00d7';
+        close.setAttribute('aria-label', 'Dismiss');
+        close.style.cssText = 'background:none;border:0;color:inherit;font-size:20px;' +
+            'line-height:1;padding:0 4px;cursor:pointer;opacity:.7;';
+        close.onclick = function (event) {
+            if (event && event.preventDefault) event.preventDefault();
+            if (event && event.stopPropagation) event.stopPropagation();
+            dismissedUser = screenName;
+            removeMediaPanel();
+        };
+        heading.appendChild(close);
+        panel.appendChild(heading);
 
         const body = doc.createElement('div');
         body.style.cssText = 'opacity:.8;margin-bottom:12px;';
-        body.textContent = 'The photos are in the timeline. You can see them all, newest first, with a profile search.';
+        body.textContent = "X's Photos tab can hide or rank media. Open the same photos " +
+            'in the Latest tab, newest first.';
         panel.appendChild(body);
 
         const actions = doc.createElement('div');
@@ -922,14 +988,14 @@
 
         const primary = doc.createElement('a');
         primary.href = searchMediaUrl(screenName);
-        primary.textContent = 'See all photos, newest first';
+        primary.textContent = 'Open photos, newest first';
         primary.style.cssText = 'padding:8px 16px;border-radius:999px;background:#1d9bf0;color:#fff;' +
             'font-weight:700;text-decoration:none;';
         actions.appendChild(primary);
 
         const secondary = doc.createElement('a');
         secondary.href = '/' + screenName;
-        secondary.textContent = 'Open the timeline';
+        secondary.textContent = 'Open the profile';
         secondary.style.cssText = 'padding:8px 16px;border-radius:999px;border:1px solid rgba(127,127,127,.4);' +
             'color:inherit;font-weight:700;text-decoration:none;';
         actions.appendChild(secondary);
@@ -954,27 +1020,49 @@
         panelNode = null;
     }
 
-    // X only renders its empty state after the media timeline came back
-    // empty, so that node is both the trigger and the insertion point.
+    // Runs on every /<user>/media route. Emptiness is read from the media
+    // items themselves, not from the tab body, so a redesign cannot hide the
+    // card. The card is anchored only to the content column.
     function refreshMediaPanel() {
         try {
             if (!doc || typeof doc.querySelector !== 'function') return;
 
             const user = screenNameFromPath();
-            const empty = user ? doc.querySelector('[data-testid="emptyState"]') : null;
 
-            if (!empty || !empty.parentNode) {
-                if (panelUser) removeMediaPanel();
+            if (!user) {
+                if (panelUser || panelNode) removeMediaPanel();
+                dismissedUser = null;
                 loggedUser = null;
+                emptyUser = null;
+                emptyTicks = 0;
                 return;
             }
+
+            if (dismissedUser && dismissedUser !== user) dismissedUser = null;
+            if (dismissedUser === user) return;
+
+            if (emptyUser !== user) {
+                emptyUser = user;
+                emptyTicks = 0;
+            }
+
+            const root = contentRoot();
+            if (!root) return;
+
+            if (hasMediaTiles(root) || isMediaLoading(root)) {
+                emptyTicks = 0;
+                if (panelUser || panelNode) removeMediaPanel();
+                return;
+            }
+
+            if (++emptyTicks < EMPTY_MEDIA_TICKS) return;
 
             if (panelUser === user && panelNode && panelNode.isConnected) return;
 
             removeMediaPanel();
 
             panelNode = buildFallbackPanel(user);
-            empty.parentNode.insertBefore(panelNode, empty);
+            root.insertBefore(panelNode, root.firstChild);
             panelUser = user;
 
             if (loggedUser !== user) {
