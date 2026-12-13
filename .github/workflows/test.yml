@@ -2,6 +2,7 @@ name: tests
 
 on:
   push:
+    branches: ['**']
   pull_request:
 
 jobs:
@@ -18,3 +19,33 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm run check
       - run: npm test
+
+  release:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Create a release if the version is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          tag="v$version"
+
+          if [ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
+            echo "$tag already exists, nothing to release."
+            exit 0
+          fi
+
+          notes="Install AgebypassX.user.js with Tampermonkey, Violentmonkey or another userscript manager and reload X. Script managers keep updating it from main."
+
+          gh release create "$tag" AgebypassX.user.js \
+            --target "$GITHUB_SHA" \
+            --title "AgebypassX $version" \
+            --notes "$notes" \
+            --generate-notes

@@ -151,7 +151,9 @@ CI runs the same suite on Node.js 22 and 24; 22 is the minimum supported runtime
 2. Bump `version` in `package.json`.
 3. Add the entry to [`CHANGELOG.md`](./CHANGELOG.md).
 4. Run `npm run check && npm test`.
-5. Commit, tag `vX.Y.Z` and push with `--tags`.
+5. Commit and push to `main`.
+
+The CI workflow runs the suite and, when it passes, creates the `vX.Y.Z` tag and a GitHub Release with `AgebypassX.user.js` attached. If the tag already exists, the release step does nothing. Script managers still update from `main`, so the release is for visibility and downloads.
 
 Release history lives in [`CHANGELOG.md`](./CHANGELOG.md).
 
