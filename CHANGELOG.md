@@ -2,6 +2,16 @@
 
 All notable changes to this fork are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.4.1] - 2026-12-13
+
+### Changed
+
+- The payload walker pushes child objects straight onto its stack instead of building an array per visited node, and scans each node's keys only once. This removes the bulk of the short-lived allocations on large timelines.
+- `Map`, `Set`, `Node`, `Proxy` and `Reflect` are read from the page realm once at startup instead of on every node.
+- The `__INITIAL_STATE__` accessor re-check stops after 30 s (60 ticks); X only replaces it during bootstrap.
+- The media card is tracked by node identity (`isConnected`) instead of re-querying the DOM on every tick.
+- Constants and mutable state are grouped at the top; narrative comments were removed and the walker was simplified.
+
 ## [3.4.0] - 2026-12-13
 
 ### Added

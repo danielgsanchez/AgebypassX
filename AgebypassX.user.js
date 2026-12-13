@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AgebypassX
 // @namespace    https://github.com/Saganaki22/AgebypassX
-// @version      3.4.0
+// @version      3.4.1
 // @description  Age bypass and sensitive-media unlock for X.com
 // @author       Saganaki22
 // @license      MIT
@@ -20,16 +20,28 @@
 (function () {
     'use strict';
 
+    // -----------------------------------------------------------------------
+    // Configuration
+    // -----------------------------------------------------------------------
     const DEBUG = false;
-    const VERSION = '3.4.0';
+    const VERSION = '3.4.1';
+
     const log = (...args) => DEBUG && console.log('[AgebypassX]', ...args);
     const warn = (...args) => DEBUG && console.warn('[AgebypassX]', ...args);
     const error = (...args) => console.error('[AgebypassX]', ...args);
 
-    // Some managers run userscripts in a sandbox where `window` is not the
-    // page's window. Hooking that object would patch nothing the site sees.
+    // Some managers sandbox the script; hooking their `window` would patch
+    // nothing the page can see.
     const win = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindow : window;
     const doc = win.document;
+
+    const MapCtor = win.Map;
+    const SetCtor = win.Set;
+    const NodeCtor = win.Node;
+    const ProxyCtor = win.Proxy;
+    const ReflectCtor = win.Reflect;
+
+    const hasOwn = Object.prototype.hasOwnProperty;
 
     // -----------------------------------------------------------------------
     // Targets
@@ -54,13 +66,17 @@
         'media_results'
     ]);
 
-    // X also draws the one-click "View" blur from these two display flags:
-    // display_sensitive_media is the account preference, and possibly_sensitive
-    // sits on a post's `legacy` object. The same key on a USER object is the
-    // separate profile warning, so it is intentionally not touched.
+    // display_sensitive_media is the account preference; possibly_sensitive
+    // sits on a post's legacy object. The same key on a user is the separate
+    // profile warning, so it is intentionally left alone.
     const CONTENT_KEYS = new Set(['display_sensitive_media', 'possibly_sensitive']);
 
     const BIRTHDATE = Object.freeze({ year: 1990, month: 1, day: 1 });
+    const BIRTHDATE_FIELDS = Object.freeze([
+        ['year', BIRTHDATE.year],
+        ['month', BIRTHDATE.month],
+        ['day', BIRTHDATE.day]
+    ]);
 
     const MEDIA_WARNING_RE = /sensitive_media_warning|blurred_image_interstitial/;
     const CONTENT_KEY_RE = /display_sensitive_media|possibly_sensitive/;
@@ -74,24 +90,38 @@
         fullScan: 200000,
         mediaScan: 50000,
         featureSwitch: 5000,
-        jsonDepth: 8,
         responseText: 4 * 1024 * 1024
     });
 
-    const hasOwn = Object.prototype.hasOwnProperty;
+    const MEDIA_PATH_RE = /^\/([A-Za-z0-9_]+)\/media\/?$/;
+    const MEDIA_PANEL_VALUE = 'media-fallback';
+    const MEDIA_PANEL_SELECTOR = '[data-agebypassx="' + MEDIA_PANEL_VALUE + '"]';
+    const WATCH_INTERVAL = 500;
+    const STATE_CHECK_TICKS = 60;
 
     // -----------------------------------------------------------------------
-    // Small helpers
+    // State
     // -----------------------------------------------------------------------
+    let removedWarnings = 0;
+    let ensureStateAccessor = null;
+    let nativeJSON = null;
+    let panelUser = null;
+    let panelNode = null;
+    let loggedUser = null;
+    let stateChecksLeft = STATE_CHECK_TICKS;
+
+    // -----------------------------------------------------------------------
+    // Helpers
+    // -----------------------------------------------------------------------
+    // Switches are stored as boolean, 1/0 or "true"/"false"; keep the type.
     function coerceLike(sample, desired) {
-        // Switches are stored as boolean, 1/0 or "true"/"false".
         if (typeof sample === 'string') return String(desired);
         if (typeof sample === 'number') return desired ? 1 : 0;
         return desired;
     }
 
+    // A year must stay a number, not become 1/0.
     function coerceScalarLike(sample, desired) {
-        // Keep the numeric year a year (1/0 coercion would destroy it).
         if (typeof sample === 'string') return String(desired);
         if (typeof sample === 'number') return Number(desired);
         return desired;
@@ -107,7 +137,7 @@
     }
 
     // -----------------------------------------------------------------------
-    // Feature flags + birthdate
+    // Flags + birthdate
     // -----------------------------------------------------------------------
     function patchFlags(obj) {
         for (let i = 0; i < FLAG_NAMES.length; i++) {
@@ -118,7 +148,6 @@
 
                 const current = obj[key];
 
-                // Both `flag: true` and `flag: { value: true }` are used.
                 if (current && typeof current === 'object' && 'value' in current) {
                     const next = coerceLike(current.value, FLAGS[key]);
                     if (current.value !== next) write(current, 'value', next);
@@ -131,7 +160,7 @@
             }
         }
 
-        // GraphQL sends switches as { feature: "name", enabled: bool }.
+        // GraphQL switches arrive as { feature: "name", enabled: bool }.
         try {
             const name = obj.feature;
             if (typeof name === 'string' && hasOwn.call(FLAGS, name) && 'enabled' in obj) {
@@ -146,15 +175,9 @@
             const b = obj.birthdate;
             if (!b || typeof b !== 'object') return;
 
-            const fields = [
-                ['year', BIRTHDATE.year],
-                ['month', BIRTHDATE.month],
-                ['day', BIRTHDATE.day]
-            ];
-
-            for (let i = 0; i < fields.length; i++) {
-                const key = fields[i][0];
-                const next = coerceScalarLike(b[key], fields[i][1]);
+            for (let i = 0; i < BIRTHDATE_FIELDS.length; i++) {
+                const key = BIRTHDATE_FIELDS[i][0];
+                const next = coerceScalarLike(b[key], BIRTHDATE_FIELDS[i][1]);
                 if (b[key] !== next) write(b, key, next);
             }
         } catch (e) {}
@@ -162,13 +185,7 @@
 
     // -----------------------------------------------------------------------
     // Sensitive-media blur removal
-    //
-    // X can send the blur in the API payload itself, after __INITIAL_STATE__
-    // has already been patched. This is the part that made the script only
-    // work on some refreshes.
     // -----------------------------------------------------------------------
-    let removedWarnings = 0;
-
     function dropWarning(owner, key) {
         if (!owner || typeof owner !== 'object' || !hasOwn.call(owner, key)) return;
         try {
@@ -217,7 +234,7 @@
     }
 
     function patchMedia(obj) {
-        // The blur may be attached to the post wrapper instead of the media.
+        // The blur may sit on the post wrapper instead of the media itself.
         const visibility = obj.media_visibility_results || obj.mediaVisibilityResults;
 
         if (visibility && visibility.blurred_image_interstitial) {
@@ -227,7 +244,6 @@
             }
         }
 
-        // Per-media warnings, only when the media URL is actually usable.
         if (!hasUsableMedia(obj)) return;
 
         dropWarning(obj, 'sensitive_media_warning');
@@ -238,10 +254,9 @@
         if (result) dropWarning(result.media_visibility_results, 'blurred_image_interstitial');
     }
 
-    // X's one-click "View" blur is drawn when a post is possibly_sensitive
-    // and the account preference display_sensitive_media is off. Both are
-    // display flags in data X already sent, so flipping them removes the
-    // click without inventing or fetching media.
+    // The one-click "View" blur is drawn when a post is possibly_sensitive and
+    // display_sensitive_media is off. Both are display flags already present
+    // in the payload, so flipping them fetches nothing.
     function patchContentBlur(obj) {
         try {
             if (hasOwn.call(obj, 'display_sensitive_media')) {
@@ -251,8 +266,7 @@
             }
         } catch (e) {}
 
-        // Scoped to a post's `legacy` object: the same key on a user object
-        // is the profile warning, a different surface left as X sent it.
+        // Scoped to a post: the same key on a user is the profile warning.
         try {
             const legacy = obj.legacy;
             if (legacy && typeof legacy === 'object' &&
@@ -267,88 +281,41 @@
     }
 
     // -----------------------------------------------------------------------
-    // Walkers
-    //
-    // One single pass over each object: trigger the expensive patchers only
-    // when the object's own keys say they may be relevant.
+    // Walker
     // -----------------------------------------------------------------------
-    function patchNode(obj, keys) {
-        let needsFlags = false;
-        let needsMedia = false;
-        let needsBirthdate = false;
-        let needsContent = false;
-
-        for (let i = 0; i < keys.length; i++) {
-            const key = keys[i];
-
-            if (FLAG_KEYS.has(key)) needsFlags = true;
-            else if (key === 'birthdate') needsBirthdate = true;
-            else if (MEDIA_KEYS.has(key)) needsMedia = true;
-
-            // `legacy` is the trigger for per-post possibly_sensitive: the
-            // flag lives on the nested object, so the wrapper holding it is
-            // the one patchContentBlur needs.
-            if (CONTENT_KEYS.has(key) || key === 'legacy') needsContent = true;
-        }
-
-        if (needsFlags) patchFlags(obj);
-        if (needsBirthdate) patchBirthdate(obj);
-        if (needsMedia) patchMedia(obj);
-        if (needsContent) patchContentBlur(obj);
-    }
-
     function isMapOrSet(value) {
         try {
-            if (win.Map && value instanceof win.Map) return true;
-            if (win.Set && value instanceof win.Set) return true;
-        } catch (e) {}
-        return false;
+            return (MapCtor && value instanceof MapCtor) ||
+                (SetCtor && value instanceof SetCtor);
+        } catch (e) {
+            return false;
+        }
     }
 
     function isTraversable(value, visited) {
         if (!value || typeof value !== 'object') return false;
         if (visited.has(value)) return false;
         if (value === win || value === doc) return false;
-        if (win.Node && value instanceof win.Node) return false;
+        if (NodeCtor && value instanceof NodeCtor) return false;
         return true;
     }
 
-    // A Map or Set has no enumerable own keys, so its values are the children.
-    function collectChildren(obj, keys) {
-        const children = [];
+    // A Map or Set has no enumerable own keys, so its values are its children.
+    function pushMapSetValues(obj, stack) {
+        try {
+            const iterator = obj.values();
+            let step = iterator.next();
 
-        if (isMapOrSet(obj)) {
-            try {
-                const iterator = obj.values();
-                let step = iterator.next();
-
-                while (!step.done) {
-                    if (step.value && typeof step.value === 'object') children.push(step.value);
-                    step = iterator.next();
-                }
-            } catch (e) {}
-
-            return children;
-        }
-
-        for (let i = 0; i < keys.length; i++) {
-            const key = keys[i];
-            if (key === 'window' || key === 'document' || key === 'parent' || key === 'top') continue;
-
-            let child;
-            try {
-                child = obj[key];
-            } catch (e) {
-                continue;
+            while (!step.done) {
+                if (step.value && typeof step.value === 'object') stack.push(step.value);
+                step = iterator.next();
             }
-
-            if (child && typeof child === 'object') children.push(child);
-        }
-
-        return children;
+        } catch (e) {}
     }
 
     /**
+     * Single pass over `root`: patch nodes whose own keys match, and push
+     * object children straight onto the stack (no per-node arrays).
      * @param {object} root
      * @param {'all'|'media'} mode
      * @param {number} maxNodes
@@ -371,37 +338,59 @@
                 break;
             }
 
+            if (isMapOrSet(obj)) {
+                pushMapSetValues(obj, stack);
+                continue;
+            }
+
             let keys;
             try {
-                keys = isMapOrSet(obj) ? [] : Object.keys(obj);
+                keys = Object.keys(obj);
             } catch (e) {
                 continue;
             }
 
-            if (mode === 'media') {
-                for (let i = 0; i < keys.length; i++) {
-                    if (MEDIA_KEYS.has(keys[i])) {
-                        patchMedia(obj);
-                        break;
-                    }
+            let needsFlags = false;
+            let needsBirthdate = false;
+            let needsMedia = false;
+            let needsContent = false;
+
+            for (let i = 0; i < keys.length; i++) {
+                const key = keys[i];
+
+                if (FLAG_KEYS.has(key)) needsFlags = true;
+                else if (key === 'birthdate') needsBirthdate = true;
+                else if (MEDIA_KEYS.has(key)) needsMedia = true;
+
+                // `legacy` is the wrapper that may hold a post's possibly_sensitive.
+                if (CONTENT_KEYS.has(key) || key === 'legacy') needsContent = true;
+
+                if (key === 'window' || key === 'document' || key === 'parent' || key === 'top') continue;
+
+                let child;
+                try {
+                    child = obj[key];
+                } catch (e) {
+                    continue;
                 }
 
-                for (let i = 0; i < keys.length; i++) {
-                    if (CONTENT_KEYS.has(keys[i]) || keys[i] === 'legacy') {
-                        patchContentBlur(obj);
-                        break;
-                    }
-                }
-            } else {
-                patchNode(obj, keys);
+                if (child && typeof child === 'object') stack.push(child);
             }
 
-            const children = collectChildren(obj, keys);
-            for (let i = 0; i < children.length; i++) stack.push(children[i]);
+            if (mode === 'media') {
+                if (needsMedia) patchMedia(obj);
+                if (needsContent) patchContentBlur(obj);
+                continue;
+            }
+
+            if (needsFlags) patchFlags(obj);
+            if (needsBirthdate) patchBirthdate(obj);
+            if (needsMedia) patchMedia(obj);
+            if (needsContent) patchContentBlur(obj);
         }
     }
 
-    // Used only for non-X API responses, where flags are unusual.
+    // Shallow probe for non-X responses, where flags are unusual.
     function hasFlagsNearby(obj, depth, seen = new WeakMap()) {
         if (!obj || typeof obj !== 'object' || depth < 0) return false;
         if (seen.has(obj) && seen.get(obj) >= depth) return false;
@@ -465,9 +454,26 @@
     }
 
     // -----------------------------------------------------------------------
-    // Hook 1: __INITIAL_STATE__
+    // Hook: __INITIAL_STATE__
     // -----------------------------------------------------------------------
-    let ensureStateAccessor = null;
+    function patchState(state) {
+        if (!state || typeof state !== 'object') return;
+
+        // featureSwitch is small; walking only it avoids the timeline parts.
+        if (state.featureSwitch) {
+            patch(state.featureSwitch, 'all', LIMITS.featureSwitch);
+        } else {
+            patch(state);
+        }
+
+        if (state.user) {
+            patchFlags(state.user);
+            if (state.user.config) patchFlags(state.user.config);
+            patchBirthdate(state.user);
+        }
+
+        patchBirthdate(state);
+    }
 
     (function hookInitialState() {
         let state;
@@ -533,10 +539,8 @@
 
             install();
 
-            // The accessor is configurable, so page code can replace or
-            // delete it and the state hook would go silent. The watcher puts
-            // it back and patches whatever replaced it. A property that can
-            // no longer be replaced ends the re-check for this load.
+            // Page code can replace the configurable accessor. The watcher
+            // patches the replacement and puts the accessor back.
             ensureStateAccessor = function () {
                 try {
                     const current = Object.getOwnPropertyDescriptor(win, '__INITIAL_STATE__');
@@ -571,37 +575,14 @@
 
             log(state ? 'State hook ready' : 'Waiting for first assignment');
         } catch (e) {
-            // Non-configurable property: the captured state is still patched,
-            // and the response hooks keep working.
+            // Non-configurable property: the captured state is still patched.
             error('Could not install __INITIAL_STATE__ hook', e);
         }
     })();
 
-    function patchState(state) {
-        if (!state || typeof state !== 'object') return;
-
-        // Flags live under featureSwitch; walking only that branch avoids
-        // touching the (large) entities/timeline parts of the state.
-        if (state.featureSwitch) {
-            patch(state.featureSwitch, 'all', LIMITS.featureSwitch);
-        } else {
-            patch(state);
-        }
-
-        if (state.user) {
-            patchFlags(state.user);
-            if (state.user.config) patchFlags(state.user.config);
-            patchBirthdate(state.user);
-        }
-
-        patchBirthdate(state);
-    }
-
     // -----------------------------------------------------------------------
-    // Hook 2: JSON.parse (WebSocket frames, response.text(), page hydration)
+    // Hook: JSON.parse (WebSocket frames, response.text(), hydration)
     // -----------------------------------------------------------------------
-    let nativeJSON;
-
     (function hookJsonParse() {
         const json = win.JSON;
         const nativeParse = json.parse;
@@ -626,12 +607,12 @@
         spoofAs(nativeParse, parse, 'parse');
         json.parse = parse;
 
-        // Kept for the hydration hook (avoids re-entering the patched parse).
+        // The hydration hook must not re-enter the patched parse.
         nativeJSON = { parse: nativeParse, stringify: nativeStringify };
     })();
 
     // -----------------------------------------------------------------------
-    // Hook 3: Object.assign
+    // Hook: Object.assign
     // -----------------------------------------------------------------------
     (function hookObjectAssign() {
         try {
@@ -661,7 +642,7 @@
     })();
 
     // -----------------------------------------------------------------------
-    // Hook 4: Response.prototype.json
+    // Hook: Response.prototype.json
     // -----------------------------------------------------------------------
     function isXApiUrl(value) {
         try {
@@ -688,8 +669,6 @@
                     try {
                         if (!data || typeof data !== 'object') return data;
 
-                        // X API payloads always get the media pass; the flags
-                        // are checked only when they plausibly appear.
                         if (isXApiUrl(response.url)) {
                             patch(data, 'all');
                         } else if (hasFlagsNearby(data, 3)) {
@@ -711,11 +690,10 @@
     })();
 
     // -----------------------------------------------------------------------
-    // Hook 5: XMLHttpRequest.response
+    // Hook: XMLHttpRequest.response
     //
-    // A request made with responseType "json" is parsed by the browser, so
-    // it reaches neither JSON.parse nor Response.json. X issues API calls
-    // over XMLHttpRequest, so this path has to be patched too.
+    // responseType "json" is parsed by the browser, so it reaches neither
+    // JSON.parse nor Response.json. X issues GraphQL calls over XHR.
     // -----------------------------------------------------------------------
     (function hookXhrResponse() {
         try {
@@ -754,11 +732,10 @@
     })();
 
     // -----------------------------------------------------------------------
-    // Hook 6: TanStack/Seroval hydration table (window.$R.tsr)
+    // Hook: TanStack/Seroval hydration table (window.$R.tsr)
     //
     // Direct post pages keep the API payload as a JSON string in a
-    // "Result.Ok" entry and decode it after first paint. This is the race
-    // that left media blurred until a refresh.
+    // "Result.Ok" entry and decode it after first paint.
     // -----------------------------------------------------------------------
     function patchHydrationResult(result) {
         try {
@@ -793,8 +770,6 @@
 
     (function hookHydrationTable() {
         const hooked = new WeakSet();
-        const ProxyCtor = win.Proxy;
-        const ReflectObj = win.Reflect;
 
         function watchTable(table) {
             if (!Array.isArray(table)) return table;
@@ -808,7 +783,7 @@
                     try {
                         patchHydrationResult(value);
                     } catch (e) {}
-                    return ReflectObj.set(target, key, value);
+                    return ReflectCtor.set(target, key, value);
                 }
             });
         }
@@ -902,22 +877,17 @@
     })();
 
     // -----------------------------------------------------------------------
-    // Empty media tab: X filters the grid server-side, but the same photos are
-    // reachable through profile search (`from:user filter:media`). X renders
-    // its own empty state on that tab, so the card only watches the DOM: no
-    // payload state, no per-profile memory and no history hooks.
+    // Empty media tab
+    //
+    // X filters the grid server-side, but the same photos are reachable
+    // through profile search. The card only watches the DOM: no payload
+    // state, no per-profile memory and no history hooks.
     // -----------------------------------------------------------------------
-    const MEDIA_PANEL_VALUE = 'media-fallback';
-    const MEDIA_PANEL_SELECTOR = '[data-agebypassx="' + MEDIA_PANEL_VALUE + '"]';
-    const MEDIA_WATCH_INTERVAL = 500;
-    let panelUser = null;
-    let loggedUser = null;
-
     function screenNameFromPath() {
         try {
             const path = win.location && win.location.pathname;
             if (typeof path !== 'string') return null;
-            const match = path.match(/^\/([A-Za-z0-9_]+)\/media\/?$/);
+            const match = MEDIA_PATH_RE.exec(path);
             return match ? match[1] : null;
         } catch (e) {
             return null;
@@ -981,12 +951,11 @@
         }
 
         panelUser = null;
+        panelNode = null;
     }
 
-    // X only renders its empty state once the media timeline came back empty,
-    // so that node is both the trigger and the insertion point. A light poll
-    // covers direct loads, in-app navigation, prefetches and re-renders without
-    // keeping any state about the payloads.
+    // X only renders its empty state after the media timeline came back
+    // empty, so that node is both the trigger and the insertion point.
     function refreshMediaPanel() {
         try {
             if (!doc || typeof doc.querySelector !== 'function') return;
@@ -1000,11 +969,12 @@
                 return;
             }
 
-            if (panelUser === user && doc.querySelector(MEDIA_PANEL_SELECTOR)) return;
+            if (panelUser === user && panelNode && panelNode.isConnected) return;
 
             removeMediaPanel();
 
-            empty.parentNode.insertBefore(buildFallbackPanel(user), empty);
+            panelNode = buildFallbackPanel(user);
+            empty.parentNode.insertBefore(panelNode, empty);
             panelUser = user;
 
             if (loggedUser !== user) {
@@ -1017,10 +987,15 @@
         }
     }
 
-    // The state accessor is configurable, so the same light poll also checks
-    // that X did not replace it during bootstrap.
+    // -----------------------------------------------------------------------
+    // Watchers
+    // -----------------------------------------------------------------------
     function runWatchers() {
-        if (ensureStateAccessor) {
+        // The accessor can be replaced during bootstrap; after ~30 s it is
+        // stable and the re-check stops.
+        if (ensureStateAccessor && stateChecksLeft > 0) {
+            stateChecksLeft--;
+
             try {
                 ensureStateAccessor();
             } catch (e) {
@@ -1033,7 +1008,7 @@
 
     if (typeof win.setInterval === 'function') {
         try {
-            win.setInterval(runWatchers, MEDIA_WATCH_INTERVAL);
+            win.setInterval(runWatchers, WATCH_INTERVAL);
         } catch (e) {
             warn('Could not start the media panel watcher', e);
         }
@@ -1041,8 +1016,7 @@
 
     runWatchers();
 
-    // One line is always printed so users can confirm the script loaded.
-    // Everything else stays behind DEBUG.
+    // One line so users can confirm the script loaded; the rest needs DEBUG.
     console.info('[AgebypassX] v' + VERSION + ' ready');
     log('Ready');
 })();
