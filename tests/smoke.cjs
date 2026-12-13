@@ -37,6 +37,16 @@ test('prints one startup line and no errors on a clean load', () => {
 // Minimal page realm: enough for the userscript to install its hooks
 // without pulling in a DOM library.
 function createPage() {
+    function FakeXhr() {}
+
+    Object.defineProperty(FakeXhr.prototype, 'response', {
+        configurable: true,
+        enumerable: true,
+        get() {
+            return this._response;
+        }
+    });
+
     const page = {
         JSON: { parse: JSON.parse, stringify: JSON.stringify },
         Object: { assign: Object.assign },
@@ -44,6 +54,9 @@ function createPage() {
             this._data = data;
             this.url = url;
         },
+        XMLHttpRequest: FakeXhr,
+        Map,
+        Set,
         Proxy,
         Reflect,
         Node: class Node {},
@@ -309,6 +322,92 @@ test('patches GraphQL-style { feature, enabled } switches', () => {
     assert.equal(parsed.enabled, false);
 });
 
+test('clears the account and per-post sensitive-content blur', () => {
+    const page = load();
+
+    const parsed = page.JSON.parse(JSON.stringify({
+        settings: { display_sensitive_media: 'false' },
+        post: {
+            legacy: {
+                possibly_sensitive: true,
+                extended_entities: { media: [photo()] }
+            }
+        }
+    }));
+
+    assert.equal(parsed.settings.display_sensitive_media, 'true');
+    assert.equal(parsed.post.legacy.possibly_sensitive, false);
+});
+
+test('leaves content flags alone without usable media or on a user object', () => {
+    const page = load();
+
+    const parsed = page.JSON.parse(JSON.stringify({
+        user: { possibly_sensitive: true },
+        empty: {
+            legacy: { possibly_sensitive: true, extended_entities: { media: [] } }
+        },
+        unavailable: {
+            legacy: {
+                possibly_sensitive: true,
+                extended_entities: {
+                    media: [photo({ ext_media_availability: { status: 'Unavailable' } })]
+                }
+            }
+        }
+    }));
+
+    assert.equal(parsed.user.possibly_sensitive, true);
+    assert.equal(parsed.empty.legacy.possibly_sensitive, true);
+    assert.equal(parsed.unavailable.legacy.possibly_sensitive, true);
+});
+
+test('walks Map and Set values', () => {
+    const page = load();
+
+    const flags = new page.Map([
+        ['config', { age_verification_gate_enabled: true }]
+    ]);
+
+    page.__INITIAL_STATE__ = {
+        featureSwitch: new page.Set([flags])
+    };
+
+    const entry = flags.get('config');
+    assert.equal(entry.age_verification_gate_enabled, false);
+});
+
+test('restores the state accessor if page code replaces it', () => {
+    const page = load();
+
+    page.__INITIAL_STATE__ = {
+        featureSwitch: { age_verification_gate_enabled: true }
+    };
+
+    const replacement = {
+        featureSwitch: { age_verification_gate_enabled: true }
+    };
+
+    Object.defineProperty(page, '__INITIAL_STATE__', {
+        configurable: true,
+        writable: true,
+        value: replacement
+    });
+
+    page.intervals.forEach(check => check());
+
+    assert.equal(replacement.featureSwitch.age_verification_gate_enabled, false);
+
+    const descriptor = Object.getOwnPropertyDescriptor(page, '__INITIAL_STATE__');
+    assert.equal(typeof descriptor.get, 'function', 'expected the hook to be restored');
+
+    page.__INITIAL_STATE__ = {
+        featureSwitch: { rweb_age_assurance_flow_enabled: true }
+    };
+
+    assert.equal(page.__INITIAL_STATE__.featureSwitch.rweb_age_assurance_flow_enabled, false);
+});
+
 test('removes per-media warnings and keeps the rest of the visibility object', () => {
     const page = load();
 
@@ -444,6 +543,29 @@ test('does not touch warnings from other origins', async () => {
     assert.ok(parsed.media.media_visibility_results.blurred_image_interstitial);
 });
 
+test('patches X API XMLHttpRequest responses parsed as JSON', () => {
+    const page = load();
+
+    const xhr = new page.XMLHttpRequest();
+    xhr.responseURL = 'https://api.x.com/graphql/example/TweetDetail';
+    xhr._response = {
+        data: {
+            tweet: {
+                legacy: {
+                    extended_entities: { media: [withWarning(photo())] }
+                }
+            }
+        }
+    };
+
+    const parsed = xhr.response;
+    const media = parsed.data.tweet.legacy.extended_entities.media[0];
+
+    assert.equal(media.sensitive_media_warning, undefined);
+    assert.equal(media.media_visibility_results.blurred_image_interstitial, undefined);
+    assert.equal(media.media_visibility_results.other, 7);
+});
+
 test('patches initial and streamed TanStack hydration results', () => {
     const page = load();
 
@@ -509,6 +631,28 @@ test('leaves malformed, failed and missing-media hydration results alone', () =>
     page.$R.tsr.push(...results);
 
     assert.deepEqual(results.map(result => result.value), original);
+});
+
+test('clears content blur from hydration results too', () => {
+    const page = load();
+
+    page.$R.tsr = [];
+    page.$R.tsr.push({
+        kind: 'Result.Ok',
+        value: JSON.stringify({
+            data: {
+                tweet: {
+                    legacy: {
+                        possibly_sensitive: true,
+                        extended_entities: { media: [photo()] }
+                    }
+                }
+            }
+        })
+    });
+
+    const parsed = page.JSON.parse(page.$R.tsr[0].value);
+    assert.equal(parsed.data.tweet.legacy.possibly_sensitive, false);
 });
 
 test('shows the media card on an empty media tab', () => {

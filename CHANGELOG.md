@@ -2,6 +2,26 @@
 
 All notable changes to this fork are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.4.0] - 2026-12-13
+
+### Added
+
+- Sixth interception layer: `XMLHttpRequest.response`. API calls sent with `responseType: "json"` are parsed by the browser, so they reached neither `JSON.parse` nor `Response.json`. X uses this path for GraphQL.
+- Content-blur flags: `display_sensitive_media` is flipped to `true`, and a post's `legacy.possibly_sensitive` to `false` only when that post has usable media. The profile-level `possibly_sensitive` warning is left alone.
+- `Map` and `Set` values are walked; both have no enumerable keys, so flags or posts held inside one were previously skipped.
+
+### Fixed
+
+- If page code replaces or deletes the `__INITIAL_STATE__` accessor, the watcher patches the replacement and puts the accessor back. A property that can no longer be replaced ends the re-check for that load.
+
+### Tests
+
+- Added coverage for XHR responses, content-blur flags, `Map`/`Set` walking, state-accessor recovery and content blur in hydration results. The suite is now 25 tests.
+
+### Credits
+
+- The XHR layer, `Map`/`Set` traversal, accessor re-check and content-blur flags are adapted from [Saganaki22/AgebypassX 2.5.2](https://github.com/Saganaki22/AgebypassX).
+
 ## [3.3.7] – 2026-11-11
 
 ### Fixed

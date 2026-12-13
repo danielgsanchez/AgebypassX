@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AgebypassX
 // @namespace    https://github.com/Saganaki22/AgebypassX
-// @version      3.3.7
+// @version      3.4.0
 // @description  Age bypass and sensitive-media unlock for X.com
 // @author       Saganaki22
 // @license      MIT
@@ -21,7 +21,7 @@
     'use strict';
 
     const DEBUG = false;
-    const VERSION = '3.3.7';
+    const VERSION = '3.4.0';
     const log = (...args) => DEBUG && console.log('[AgebypassX]', ...args);
     const warn = (...args) => DEBUG && console.warn('[AgebypassX]', ...args);
     const error = (...args) => console.error('[AgebypassX]', ...args);
@@ -54,11 +54,21 @@
         'media_results'
     ]);
 
+    // X also draws the one-click "View" blur from these two display flags:
+    // display_sensitive_media is the account preference, and possibly_sensitive
+    // sits on a post's `legacy` object. The same key on a USER object is the
+    // separate profile warning, so it is intentionally not touched.
+    const CONTENT_KEYS = new Set(['display_sensitive_media', 'possibly_sensitive']);
+
     const BIRTHDATE = Object.freeze({ year: 1990, month: 1, day: 1 });
 
     const MEDIA_WARNING_RE = /sensitive_media_warning|blurred_image_interstitial/;
+    const CONTENT_KEY_RE = /display_sensitive_media|possibly_sensitive/;
+    const MEDIA_OR_CONTENT_RE = new RegExp(
+        MEDIA_WARNING_RE.source + '|' + CONTENT_KEY_RE.source
+    );
     const FLAG_TEXT_RE = new RegExp(FLAG_NAMES.join('|') + '|birthdate|featureSwitch');
-    const ANY_TARGET_RE = new RegExp(FLAG_TEXT_RE.source + '|' + MEDIA_WARNING_RE.source);
+    const ANY_TARGET_RE = new RegExp(FLAG_TEXT_RE.source + '|' + MEDIA_OR_CONTENT_RE.source);
 
     const LIMITS = Object.freeze({
         fullScan: 200000,
@@ -190,19 +200,29 @@
         return true;
     }
 
+    function mediaOf(tweet) {
+        if (!tweet || typeof tweet !== 'object') return null;
+
+        const modern = tweet.media_entities2;
+        if (Array.isArray(modern) && modern.length) return modern;
+
+        const legacy = tweet.legacy &&
+            tweet.legacy.extended_entities && tweet.legacy.extended_entities.media;
+        return Array.isArray(legacy) && legacy.length ? legacy : null;
+    }
+
+    function hasUsableMediaList(tweet) {
+        const media = mediaOf(tweet);
+        return !!media && media.every(hasUsableMedia);
+    }
+
     function patchMedia(obj) {
         // The blur may be attached to the post wrapper instead of the media.
         const visibility = obj.media_visibility_results || obj.mediaVisibilityResults;
 
         if (visibility && visibility.blurred_image_interstitial) {
-            const tweet = obj.tweet;
-            const modernMedia = tweet && tweet.media_entities2;
-            const legacyMedia = tweet && tweet.legacy &&
-                tweet.legacy.extended_entities && tweet.legacy.extended_entities.media;
-
-            const media = Array.isArray(modernMedia) && modernMedia.length ? modernMedia : legacyMedia;
-
-            if (Array.isArray(media) && media.length && media.every(hasUsableMedia)) {
+            const media = mediaOf(obj.tweet);
+            if (media && media.every(hasUsableMedia)) {
                 dropWarning(visibility, 'blurred_image_interstitial');
             }
         }
@@ -218,6 +238,34 @@
         if (result) dropWarning(result.media_visibility_results, 'blurred_image_interstitial');
     }
 
+    // X's one-click "View" blur is drawn when a post is possibly_sensitive
+    // and the account preference display_sensitive_media is off. Both are
+    // display flags in data X already sent, so flipping them removes the
+    // click without inventing or fetching media.
+    function patchContentBlur(obj) {
+        try {
+            if (hasOwn.call(obj, 'display_sensitive_media')) {
+                const current = obj.display_sensitive_media;
+                const next = coerceLike(current, true);
+                if (current !== next) write(obj, 'display_sensitive_media', next);
+            }
+        } catch (e) {}
+
+        // Scoped to a post's `legacy` object: the same key on a user object
+        // is the profile warning, a different surface left as X sent it.
+        try {
+            const legacy = obj.legacy;
+            if (legacy && typeof legacy === 'object' &&
+                legacy.possibly_sensitive !== undefined &&
+                legacy.possibly_sensitive !== null &&
+                hasUsableMediaList(obj)) {
+                const current = legacy.possibly_sensitive;
+                const next = coerceLike(current, false);
+                if (current !== next) write(legacy, 'possibly_sensitive', next);
+            }
+        } catch (e) {}
+    }
+
     // -----------------------------------------------------------------------
     // Walkers
     //
@@ -228,6 +276,7 @@
         let needsFlags = false;
         let needsMedia = false;
         let needsBirthdate = false;
+        let needsContent = false;
 
         for (let i = 0; i < keys.length; i++) {
             const key = keys[i];
@@ -235,11 +284,25 @@
             if (FLAG_KEYS.has(key)) needsFlags = true;
             else if (key === 'birthdate') needsBirthdate = true;
             else if (MEDIA_KEYS.has(key)) needsMedia = true;
+
+            // `legacy` is the trigger for per-post possibly_sensitive: the
+            // flag lives on the nested object, so the wrapper holding it is
+            // the one patchContentBlur needs.
+            if (CONTENT_KEYS.has(key) || key === 'legacy') needsContent = true;
         }
 
         if (needsFlags) patchFlags(obj);
         if (needsBirthdate) patchBirthdate(obj);
         if (needsMedia) patchMedia(obj);
+        if (needsContent) patchContentBlur(obj);
+    }
+
+    function isMapOrSet(value) {
+        try {
+            if (win.Map && value instanceof win.Map) return true;
+            if (win.Set && value instanceof win.Set) return true;
+        } catch (e) {}
+        return false;
     }
 
     function isTraversable(value, visited) {
@@ -248,6 +311,41 @@
         if (value === win || value === doc) return false;
         if (win.Node && value instanceof win.Node) return false;
         return true;
+    }
+
+    // A Map or Set has no enumerable own keys, so its values are the children.
+    function collectChildren(obj, keys) {
+        const children = [];
+
+        if (isMapOrSet(obj)) {
+            try {
+                const iterator = obj.values();
+                let step = iterator.next();
+
+                while (!step.done) {
+                    if (step.value && typeof step.value === 'object') children.push(step.value);
+                    step = iterator.next();
+                }
+            } catch (e) {}
+
+            return children;
+        }
+
+        for (let i = 0; i < keys.length; i++) {
+            const key = keys[i];
+            if (key === 'window' || key === 'document' || key === 'parent' || key === 'top') continue;
+
+            let child;
+            try {
+                child = obj[key];
+            } catch (e) {
+                continue;
+            }
+
+            if (child && typeof child === 'object') children.push(child);
+        }
+
+        return children;
     }
 
     /**
@@ -275,7 +373,7 @@
 
             let keys;
             try {
-                keys = Object.keys(obj);
+                keys = isMapOrSet(obj) ? [] : Object.keys(obj);
             } catch (e) {
                 continue;
             }
@@ -287,23 +385,19 @@
                         break;
                     }
                 }
+
+                for (let i = 0; i < keys.length; i++) {
+                    if (CONTENT_KEYS.has(keys[i]) || keys[i] === 'legacy') {
+                        patchContentBlur(obj);
+                        break;
+                    }
+                }
             } else {
                 patchNode(obj, keys);
             }
 
-            for (let i = 0; i < keys.length; i++) {
-                const key = keys[i];
-                if (key === 'window' || key === 'document' || key === 'parent' || key === 'top') continue;
-
-                let child;
-                try {
-                    child = obj[key];
-                } catch (e) {
-                    continue;
-                }
-
-                if (child && typeof child === 'object') stack.push(child);
-            }
+            const children = collectChildren(obj, keys);
+            for (let i = 0; i < children.length; i++) stack.push(children[i]);
         }
     }
 
@@ -313,6 +407,25 @@
         if (seen.has(obj) && seen.get(obj) >= depth) return false;
         seen.set(obj, depth);
 
+        if (isMapOrSet(obj)) {
+            try {
+                const iterator = obj.values();
+                let step = iterator.next();
+
+                while (!step.done) {
+                    if (step.value && typeof step.value === 'object' &&
+                        hasFlagsNearby(step.value, depth - 1, seen)) {
+                        return true;
+                    }
+                    step = iterator.next();
+                }
+            } catch (e) {
+                return false;
+            }
+
+            return false;
+        }
+
         let keys;
         try {
             keys = Object.keys(obj);
@@ -321,7 +434,8 @@
         }
 
         for (let i = 0; i < keys.length; i++) {
-            if (FLAG_KEYS.has(keys[i]) || keys[i] === 'birthdate' || keys[i] === 'featureSwitch') {
+            if (FLAG_KEYS.has(keys[i]) || keys[i] === 'birthdate' ||
+                keys[i] === 'featureSwitch' || CONTENT_KEYS.has(keys[i])) {
                 return true;
             }
         }
@@ -353,8 +467,11 @@
     // -----------------------------------------------------------------------
     // Hook 1: __INITIAL_STATE__
     // -----------------------------------------------------------------------
+    let ensureStateAccessor = null;
+
     (function hookInitialState() {
         let state;
+        let useOwnState = false;
 
         try {
             const descriptor = Object.getOwnPropertyDescriptor(win, '__INITIAL_STATE__');
@@ -380,25 +497,77 @@
             const originalGet = descriptor && descriptor.get;
             const originalSet = descriptor && descriptor.set;
 
-            Object.defineProperty(win, '__INITIAL_STATE__', {
+            const getter = function () {
+                if (useOwnState || !originalGet) return state;
+
+                try {
+                    return originalGet.call(this);
+                } catch (e) {
+                    return state;
+                }
+            };
+
+            const setter = function (value) {
+                if (value && typeof value === 'object') {
+                    try {
+                        patchState(value);
+                    } catch (e) {
+                        error('Could not patch __INITIAL_STATE__', e);
+                    }
+                }
+
+                state = value;
+                if (originalSet) originalSet.call(this, value);
+            };
+
+            const accessor = {
                 configurable: true,
                 enumerable: true,
-                get() {
-                    return originalGet ? originalGet.call(this) : state;
-                },
-                set(value) {
+                get: getter,
+                set: setter
+            };
+
+            function install() {
+                Object.defineProperty(win, '__INITIAL_STATE__', accessor);
+            }
+
+            install();
+
+            // The accessor is configurable, so page code can replace or
+            // delete it and the state hook would go silent. The watcher puts
+            // it back and patches whatever replaced it. A property that can
+            // no longer be replaced ends the re-check for this load.
+            ensureStateAccessor = function () {
+                try {
+                    const current = Object.getOwnPropertyDescriptor(win, '__INITIAL_STATE__');
+                    if (current && current.get === getter) return;
+
+                    useOwnState = true;
+
+                    let value;
+                    try {
+                        value = win.__INITIAL_STATE__;
+                    } catch (e) {
+                        warn('Could not re-read __INITIAL_STATE__', e);
+                        return;
+                    }
+
                     if (value && typeof value === 'object') {
+                        state = value;
                         try {
                             patchState(value);
                         } catch (e) {
-                            error('Could not patch __INITIAL_STATE__', e);
+                            error('Could not patch the replacement state', e);
                         }
                     }
 
-                    if (originalSet) originalSet.call(this, value);
-                    else state = value;
+                    install();
+                    log('State hook restored');
+                } catch (e) {
+                    warn('Could not re-install the state hook', e);
+                    ensureStateAccessor = null;
                 }
-            });
+            };
 
             log(state ? 'State hook ready' : 'Waiting for first assignment');
         } catch (e) {
@@ -542,7 +711,50 @@
     })();
 
     // -----------------------------------------------------------------------
-    // Hook 5: TanStack/Seroval hydration table (window.$R.tsr)
+    // Hook 5: XMLHttpRequest.response
+    //
+    // A request made with responseType "json" is parsed by the browser, so
+    // it reaches neither JSON.parse nor Response.json. X issues API calls
+    // over XMLHttpRequest, so this path has to be patched too.
+    // -----------------------------------------------------------------------
+    (function hookXhrResponse() {
+        try {
+            const xhrProto = win.XMLHttpRequest && win.XMLHttpRequest.prototype;
+            if (!xhrProto) return;
+
+            const descriptor = Object.getOwnPropertyDescriptor(xhrProto, 'response');
+            if (!descriptor || typeof descriptor.get !== 'function') return;
+
+            const nativeGet = descriptor.get;
+
+            Object.defineProperty(xhrProto, 'response', {
+                configurable: true,
+                enumerable: descriptor.enumerable,
+                get() {
+                    const value = nativeGet.call(this);
+
+                    try {
+                        if (value && typeof value === 'object') {
+                            if (isXApiUrl(this.responseURL)) {
+                                patch(value, 'all');
+                            } else if (hasFlagsNearby(value, 3)) {
+                                patch(value);
+                            }
+                        }
+                    } catch (e) {
+                        warn('XMLHttpRequest.response patch failed', e);
+                    }
+
+                    return value;
+                }
+            });
+        } catch (e) {
+            warn('Could not hook XMLHttpRequest.response', e);
+        }
+    })();
+
+    // -----------------------------------------------------------------------
+    // Hook 6: TanStack/Seroval hydration table (window.$R.tsr)
     //
     // Direct post pages keep the API payload as a JSON string in a
     // "Result.Ok" entry and decode it after first paint. This is the race
@@ -555,7 +767,7 @@
             const field = Object.getOwnPropertyDescriptor(result, 'value');
             if (!field || !field.writable || typeof field.value !== 'string') return;
             if (field.value.length > LIMITS.responseText) return;
-            if (!MEDIA_WARNING_RE.test(field.value)) return;
+            if (!MEDIA_OR_CONTENT_RE.test(field.value)) return;
 
             let data;
             try {
@@ -805,15 +1017,29 @@
         }
     }
 
+    // The state accessor is configurable, so the same light poll also checks
+    // that X did not replace it during bootstrap.
+    function runWatchers() {
+        if (ensureStateAccessor) {
+            try {
+                ensureStateAccessor();
+            } catch (e) {
+                warn('State hook check failed', e);
+            }
+        }
+
+        refreshMediaPanel();
+    }
+
     if (typeof win.setInterval === 'function') {
         try {
-            win.setInterval(refreshMediaPanel, MEDIA_WATCH_INTERVAL);
+            win.setInterval(runWatchers, MEDIA_WATCH_INTERVAL);
         } catch (e) {
             warn('Could not start the media panel watcher', e);
         }
     }
 
-    refreshMediaPanel();
+    runWatchers();
 
     // One line is always printed so users can confirm the script loaded.
     // Everything else stays behind DEBUG.

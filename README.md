@@ -13,7 +13,10 @@ A fork/rewrite of [Saganaki22/AgebypassX](https://github.com/Saganaki22/Agebypas
 
 * **Age-assurance modal** — flips the six known flags in every shape X uses: boolean, `{ value }`, numeric/string, and GraphQL `{ feature, enabled }`.
 * **Sensitive-media blur** — removes `sensitive_media_warning` and `media_visibility_results.blurred_image_interstitial`, only when the same payload contains a usable X CDN media URL.
+* **Content display flags** — clears the one-click **View** blur by flipping `display_sensitive_media` and a post's `legacy.possibly_sensitive` (the latter only with usable media).
 * **Late payloads** — timeline, profile and direct-post responses are patched as they arrive, so the blur does not survive until a manual refresh.
+* **Every interception path** — `JSON.parse`, `Response.json`, `Object.assign`, `XMLHttpRequest.response` and TanStack hydration, including flags held inside `Map`/`Set` values.
+* **State guard** — if page code replaces the `__INITIAL_STATE__` accessor, the script restores it and patches the replacement.
 * **Direct posts** — TanStack/Seroval hydration entries (`window.$R.tsr`) are patched before the router reads them, including streamed `Result.Ok` chunks.
 * **Empty media tab fallback** — when X returns no photos for `/user/media`, a small panel links to the profile search, which reaches the same photos.
 * **Zero network requests** — the script only edits data X already sent to your browser. No telemetry, no third-party endpoints, `@connect none`.
@@ -42,17 +45,18 @@ After a reload the console shows one line with the running version:
 
 ## ⚙️ How it works
 
-At `document-start` the script installs five hooks on the page realm:
+At `document-start` the script installs six hooks on the page realm:
 
 | Hook | What it covers |
 | --- | --- |
-| `__INITIAL_STATE__` | Server-rendered bootstrap state, whether it already exists or is assigned later |
+| `__INITIAL_STATE__` | Server-rendered bootstrap state, whether it already exists or is assigned later; the accessor is put back if page code replaces it |
 | `JSON.parse` | WebSocket frames, `response.text()` payloads, page hydration strings |
 | `Response.prototype.json` | Timeline, post and search GraphQL responses |
 | `Object.assign` | Stores assembled by merging state-like objects |
+| `XMLHttpRequest.response` | API calls sent with `responseType: "json"`, which the browser parses itself |
 | `window.$R.tsr` | TanStack/Seroval results for direct posts and streamed chunks |
 
-Hooks target `unsafeWindow`, so they land on the page realm even when the manager sandboxes the script.
+Hooks target `unsafeWindow`, so they land on the page realm even when the manager sandboxes the script. Walkers also follow `Map` and `Set` values, which have no enumerable keys of their own.
 
 ### Feature flags
 
@@ -66,6 +70,10 @@ rweb_mvr_blurred_media_interstitial_enabled: false
 ```
 
 A birthdate of `1990-01-01` is supplied when the payload exposes a `birthdate` object. This only affects the data X sends to the browser; the account's real birthdate is untouched.
+
+### Content blur flags
+
+X can also draw its one-click **View** blur from two display flags instead of a warning object. The script flips `display_sensitive_media` to `true` and a post's `legacy.possibly_sensitive` to `false`, both type-preserving. The per-post flag is only cleared when that same post contains usable media. The profile-level `possibly_sensitive` warning on a user object is deliberately left alone.
 
 ### Media warnings
 
@@ -126,10 +134,10 @@ No dependencies are required:
 
 ```bash
 npm run check   # syntax check
-npm test        # 19 tests + version sync
+npm test        # 25 tests + version sync
 ```
 
-The suite covers flags, birthdate spoofing, per-media warnings, post-level wrappers, unavailable media, non-X origins, `Response.json`, the media card (empty grid, populated grid, repeated checks, leaving the tab, another profile and a re-rendered column), and TanStack hydration (initial, streamed, malformed, frozen and missing-media cases).
+The suite covers flags, birthdate spoofing, per-media warnings, post-level wrappers, content display flags, unavailable media, non-X origins, `Response.json`, `XMLHttpRequest.response`, `Map`/`Set` walking, state-accessor recovery, the media card (empty grid, populated grid, repeated checks, leaving the tab, another profile and a re-rendered column), and TanStack hydration (initial, streamed, malformed, frozen and missing-media cases).
 
 CI runs the same suite on Node.js 22 and 24; 22 is the minimum supported runtime.
 
@@ -154,7 +162,7 @@ Release history lives in [`CHANGELOG.md`](./CHANGELOG.md).
 * This only bypasses **client-side** gating. Server-side removals or legal blocks cannot be undone from the browser.
 * The media grid is filtered **server-side** for some accounts and regions. That is why the tab can be empty while the photos exist; the panel's search usually works around it.
 * If X changes the flag names or the media payload structure, the script may silently do nothing. Enable `DEBUG` and check the console.
-* The script does not modify account settings, cookies or requests; it only edits the data X already sent to your browser.
+* The script does not modify account settings, cookies or requests; it only edits the data X already sent to your browser. Flipping `display_sensitive_media` changes that preference inside the payload, not on your account.
 * `sensitive_media_settings_enabled` is intentionally set to `true`; the other flags are disabled.
 
 ---
