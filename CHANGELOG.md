@@ -2,6 +2,17 @@
 
 All notable changes to this fork are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.4.4] - 2026-12-13
+
+### Fixed
+
+- The card appeared on the **Videos** filter (`?filter=video`) even though the tab had videos: the emptiness check only looked at photos. It now also counts `<article>`, `<video>`, `…/status/…/photo/`/`…/video/` links and `ext_tw_video_thumb`/`amplify_video_thumb`/`tweet_video_thumb` images as media.
+- Card copy now says “media” instead of “photos” so it matches both filters, and the console line does too.
+
+### Tests
+
+- Added video-only and “videos arrive” cases. The suite is now 30 tests.
+
 ## [3.4.3] - 2026-12-13
 
 ### Fixed

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AgebypassX
 // @namespace    https://github.com/Saganaki22/AgebypassX
-// @version      3.4.3
+// @version      3.4.4
 // @description  Age bypass and sensitive-media unlock for X.com
 // @author       Saganaki22
 // @license      MIT
@@ -24,7 +24,7 @@
     // Configuration
     // -----------------------------------------------------------------------
     const DEBUG = false;
-    const VERSION = '3.4.3';
+    const VERSION = '3.4.4';
 
     const log = (...args) => DEBUG && console.log('[AgebypassX]', ...args);
     const warn = (...args) => DEBUG && console.warn('[AgebypassX]', ...args);
@@ -101,9 +101,13 @@
     // a grid, a list or something else. Used to tell an empty tab from a full
     // one without depending on emptyState/primaryColumn.
     const MEDIA_TILE_SELECTOR =
+        'article, video, ' +
         'a[href*="/status/"][href*="/photo/"], ' +
         'a[href*="/status/"][href*="/video/"], ' +
-        'img[src*="pbs.twimg.com/media/"], img[srcset*="pbs.twimg.com/media/"]';
+        'img[src*="pbs.twimg.com/media/"], img[srcset*="pbs.twimg.com/media/"], ' +
+        'img[src*="pbs.twimg.com/ext_tw_video_thumb/"], ' +
+        'img[src*="pbs.twimg.com/amplify_video_thumb/"], ' +
+        'img[src*="pbs.twimg.com/tweet_video_thumb/"]';
     const EMPTY_MEDIA_TICKS = 3;
 
     const WATCH_INTERVAL = 500;
@@ -959,7 +963,7 @@
 
         const title = doc.createElement('div');
         title.style.cssText = 'font-weight:700;margin-bottom:4px;flex:1;';
-        title.textContent = "See this profile's photos in date order";
+        title.textContent = "See this profile's media in date order";
         heading.appendChild(title);
 
         const close = doc.createElement('button');
@@ -979,7 +983,7 @@
 
         const body = doc.createElement('div');
         body.style.cssText = 'opacity:.8;margin-bottom:12px;';
-        body.textContent = "X's Photos tab can hide or rank media. Open the same photos " +
+        body.textContent = "X's media tab can hide or rank posts. Open the same media " +
             'in the Latest tab, newest first.';
         panel.appendChild(body);
 
@@ -988,7 +992,7 @@
 
         const primary = doc.createElement('a');
         primary.href = searchMediaUrl(screenName);
-        primary.textContent = 'Open photos, newest first';
+        primary.textContent = 'Open media, newest first';
         primary.style.cssText = 'padding:8px 16px;border-radius:999px;background:#1d9bf0;color:#fff;' +
             'font-weight:700;text-decoration:none;';
         actions.appendChild(primary);
@@ -1067,7 +1071,7 @@
 
             if (loggedUser !== user) {
                 loggedUser = user;
-                console.info('[AgebypassX] Media tab empty; photos available via search (newest first): ' +
+                console.info('[AgebypassX] Media tab empty; media available via search (newest first): ' +
                     searchMediaUrl(user));
             }
         } catch (e) {

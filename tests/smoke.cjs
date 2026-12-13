@@ -216,6 +216,7 @@ function attachFakeDom(page, options = {}) {
     container.appendChild(emptyState);
 
     let mediaTile = null;
+    let videoTile = null;
     let loading = null;
 
     function collect(node, selector, found) {
@@ -240,8 +241,9 @@ function attachFakeDom(page, options = {}) {
             if (selector === 'main') {
                 return main.isConnected ? main : null;
             }
-            if (selector.includes('pbs.twimg.com/media/')) {
-                return mediaTile && mediaTile.isConnected ? mediaTile : null;
+            if (selector.includes('article') || selector.includes('pbs.twimg.com/media/')) {
+                if (mediaTile && mediaTile.isConnected) return mediaTile;
+                return videoTile && videoTile.isConnected ? videoTile : null;
             }
             if (selector === '[role="progressbar"]') {
                 return loading && loading.isConnected ? loading : null;
@@ -279,6 +281,19 @@ function attachFakeDom(page, options = {}) {
 
             if (mediaTile && mediaTile.parentNode) {
                 mediaTile.parentNode.removeChild(mediaTile);
+            }
+        },
+        setVideoTile(present) {
+            if (present) {
+                if (!videoTile || !videoTile.isConnected) {
+                    videoTile = createNode('video');
+                    container.appendChild(videoTile);
+                }
+                return;
+            }
+
+            if (videoTile && videoTile.parentNode) {
+                videoTile.parentNode.removeChild(videoTile);
             }
         },
         setLoading(present) {
@@ -729,7 +744,7 @@ test('shows the media card on an empty media tab', () => {
     assert.equal(dom.primaryColumn.children[0], panels[0], 'expected the card at the top of the column');
     assert.ok(page.logs.some(entry =>
         entry[0] === 'info' &&
-        entry[1] === '[AgebypassX] Media tab empty; photos available via search (newest first): ' +
+        entry[1] === '[AgebypassX] Media tab empty; media available via search (newest first): ' +
             'https://x.com/search?q=from%3Aexample_user%20filter%3Amedia&f=live'
     ));
 });
@@ -744,6 +759,32 @@ test('does not show the card when the grid already has photos', () => {
 
     assert.equal(dom.panels().length, 0);
     assert.ok(!page.logs.some(entry => String(entry[1]).includes('Media tab empty')));
+});
+
+test('does not show the card when the tab only has videos', () => {
+    const page = load();
+    const dom = attachFakeDom(page);
+    dom.setVideoTile(true);
+    page.location = { pathname: '/example_user/media', origin: 'https://x.com' };
+
+    tick(page, 5);
+
+    assert.equal(dom.panels().length, 0, 'videos count as media even without photos');
+    assert.ok(!page.logs.some(entry => String(entry[1]).includes('Media tab empty')));
+});
+
+test('removes the card when videos appear', () => {
+    const page = load();
+    const dom = attachFakeDom(page);
+    page.location = { pathname: '/example_user/media', origin: 'https://x.com' };
+
+    tick(page, 3);
+    assert.equal(dom.panels().length, 1);
+
+    dom.setVideoTile(true);
+    tick(page, 1);
+
+    assert.equal(dom.panels().length, 0);
 });
 
 test('waits while the media tab is loading', () => {

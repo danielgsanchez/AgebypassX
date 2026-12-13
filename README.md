@@ -91,14 +91,14 @@ If the media is missing, unavailable, or only a video poster is present, the war
 
 The media grid (`/user/media`) uses a different endpoint from the profile timeline (`/user`). X can return an **empty grid** for some accounts and regions even though the timeline still has the photos. That is a server-side filter, not a blur, and no userscript can bring back media X never sent.
 
-On the Photos tab (`/user/media`, including the new `?filter=photo` URL), the script adds a small dismissible card at the top of the profile column:
+On the media tab (`/user/media`, including the new `?filter=photo` and `?filter=video` URLs), the script adds a small dismissible card at the top of the profile column:
 
-* **Open photos, newest first** — opens `https://x.com/search?q=from:<user> filter:media&f=live`, the chronological Latest tab instead of the ranked grid.
+* **Open media, newest first** — opens `https://x.com/search?q=from:<user> filter:media&f=live`, the chronological Latest tab instead of the ranked grid.
 * **Open the profile** — opens the profile.
 
-The search endpoint is not filtered the same way as the grid, so it usually reaches the photos the grid hides. The card is anchored to `[data-testid="primaryColumn"]` in the old client and to `<main>` in the new one, with `document.body` as a last resort, so it does not depend on the empty-state markup.
+The search endpoint is not filtered the same way as the grid, so it usually reaches the media the grid hides. The card is anchored to `[data-testid="primaryColumn"]` in the old client and to `<main>` in the new one, with `document.body` as a last resort, so it does not depend on the empty-state markup.
 
-Emptiness is read from the media items themselves: links to `…/photo/` or `…/video/` and images from `pbs.twimg.com/media/`. If none appear for about a second (and there is no loading spinner), the tab is treated as empty. The card is removed when media shows up and can be dismissed with its close button. Its text is English.
+Emptiness is read from the media items themselves: photos and videos (`…/photo/`, `…/video/` links), media images from `pbs.twimg.com/media/`, video thumbnails and `<video>`/`<article>` nodes. If none appear for about a second (and there is no loading spinner), the tab is treated as empty. The card is removed when media shows up and can be dismissed with its close button. Its text is English.
 
 If the search is empty too, check the search settings (three-dot menu → **Search settings**) and disable **Hide sensitive content**.
 
@@ -136,10 +136,10 @@ No dependencies are required:
 
 ```bash
 npm run check   # syntax check
-npm test        # 28 tests + version sync
+npm test        # 30 tests + version sync
 ```
 
-The suite covers flags, birthdate spoofing, per-media warnings, post-level wrappers, content display flags, unavailable media, non-X origins, `Response.json`, `XMLHttpRequest.response`, `Map`/`Set` walking, state-accessor recovery, the media card (empty/full grid, the new-client `<main>` anchor, loading, dismissal, repeated checks, leaving the tab, another profile and a re-rendered column), and TanStack hydration (initial, streamed, malformed, frozen and missing-media cases).
+The suite covers flags, birthdate spoofing, per-media warnings, post-level wrappers, content display flags, unavailable media, non-X origins, `Response.json`, `XMLHttpRequest.response`, `Map`/`Set` walking, state-accessor recovery, the media card (empty/full grid, video-only tabs, the new-client `<main>` anchor, loading, dismissal, repeated checks, leaving the tab, another profile and a re-rendered column), and TanStack hydration (initial, streamed, malformed, frozen and missing-media cases).
 
 CI runs the same suite on Node.js 22 and 24; 22 is the minimum supported runtime.
 
