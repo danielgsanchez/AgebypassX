@@ -470,6 +470,26 @@
         } catch (e) {}
     }
 
+    // Wraps `owner[name]` with a function built from the native one, keeping the
+    // original length/name so X's feature detection does not notice the change.
+    function wrapMethod(owner, name, factory) {
+        try {
+            if (!owner || typeof owner[name] !== 'function') return null;
+
+            const native = owner[name];
+            const wrapped = factory(native);
+
+            if (typeof wrapped !== 'function') return null;
+
+            spoofAs(native, wrapped, name);
+            owner[name] = wrapped;
+            return wrapped;
+        } catch (e) {
+            warn('Could not wrap ' + name, e);
+            return null;
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Hook: __INITIAL_STATE__
     // -----------------------------------------------------------------------
@@ -602,10 +622,11 @@
     // -----------------------------------------------------------------------
     (function hookJsonParse() {
         const json = win.JSON;
-        const nativeParse = json.parse;
-        const nativeStringify = json.stringify;
 
-        function parse(text, reviver) {
+        // The hydration hook must not re-enter the patched parse.
+        nativeJSON = { parse: json.parse, stringify: json.stringify };
+
+        wrapMethod(json, 'parse', nativeParse => function parse(text, reviver) {
             const result = nativeParse.apply(this, arguments);
 
             try {
@@ -619,44 +640,26 @@
             }
 
             return result;
-        }
-
-        spoofAs(nativeParse, parse, 'parse');
-        json.parse = parse;
-
-        // The hydration hook must not re-enter the patched parse.
-        nativeJSON = { parse: nativeParse, stringify: nativeStringify };
+        });
     })();
 
     // -----------------------------------------------------------------------
     // Hook: Object.assign
     // -----------------------------------------------------------------------
-    (function hookObjectAssign() {
+    wrapMethod(win.Object, 'assign', nativeAssign => function assign(target) {
+        const result = nativeAssign.apply(this, arguments);
+
         try {
-            const pageObject = win.Object;
-            const nativeAssign = pageObject.assign;
-
-            function assign(target) {
-                const result = nativeAssign.apply(this, arguments);
-
-                try {
-                    if (target && typeof target === 'object' &&
-                        (target.featureSwitch || target.entities || target.users)) {
-                        patch(target);
-                    }
-                } catch (e) {
-                    warn('Object.assign patch failed', e);
-                }
-
-                return result;
+            if (target && typeof target === 'object' &&
+                (target.featureSwitch || target.entities || target.users)) {
+                patch(target);
             }
-
-            spoofAs(nativeAssign, assign, 'assign');
-            pageObject.assign = assign;
         } catch (e) {
-            warn('Could not hook Object.assign', e);
+            warn('Object.assign patch failed', e);
         }
-    })();
+
+        return result;
+    });
 
     // -----------------------------------------------------------------------
     // Hook: Response.prototype.json
@@ -672,39 +675,25 @@
         }
     }
 
-    (function hookResponseJson() {
-        try {
-            const responseProto = win.Response && win.Response.prototype;
-            if (!responseProto || typeof responseProto.json !== 'function') return;
+    wrapMethod(win.Response && win.Response.prototype, 'json', nativeJson => function json() {
+        const response = this;
 
-            const nativeJson = responseProto.json;
+        return nativeJson.apply(this, arguments).then(data => {
+            try {
+                if (!data || typeof data !== 'object') return data;
 
-            function json() {
-                const response = this;
-
-                return nativeJson.apply(this, arguments).then(data => {
-                    try {
-                        if (!data || typeof data !== 'object') return data;
-
-                        if (isXApiUrl(response.url)) {
-                            patch(data, 'all');
-                        } else if (hasFlagsNearby(data, 3)) {
-                            patch(data);
-                        }
-                    } catch (e) {
-                        warn('Response.json patch failed', e);
-                    }
-
-                    return data;
-                });
+                if (isXApiUrl(response.url)) {
+                    patch(data, 'all');
+                } else if (hasFlagsNearby(data, 3)) {
+                    patch(data);
+                }
+            } catch (e) {
+                warn('Response.json patch failed', e);
             }
 
-            spoofAs(nativeJson, json, 'json');
-            responseProto.json = json;
-        } catch (e) {
-            warn('Could not hook Response.json', e);
-        }
-    })();
+            return data;
+        });
+    });
 
     // -----------------------------------------------------------------------
     // Hook: XMLHttpRequest.response
